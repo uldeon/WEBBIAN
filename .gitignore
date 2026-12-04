@@ -4,3 +4,4 @@ dist/
 public/disks/
 *.log
 .DS_Store
+/freebuff-sites-build/
