@@ -1,0 +1,60 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Webian boot test</title>
+<script src="/v86/libv86.js"></script>
+<style>
+  html, body { margin: 0; background: #05080f; color: #b6f7c1; font: 12px/1.35 monospace; }
+  #screen_container { width: 1024px; height: 768px; overflow: hidden; background: #000; }
+  #screen_container > div { white-space: pre; font: 14px monospace; line-height: 14px; color: #d8e2f0; }
+  #screen_container canvas { display: none; width: 1024px; height: 768px; }
+  #log { position: fixed; inset: 0 0 0 auto; width: 560px; overflow: auto; padding: 8px; background: #0b1220ee; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="screen_container" tabindex="0"><div></div><canvas></canvas></div>
+<pre id="log"></pre>
+<script>
+"use strict";
+const logEl = document.getElementById("log");
+const screen = document.getElementById("screen_container");
+const append = (text) => {
+  logEl.textContent += text;
+  if (logEl.textContent.length > 250000) logEl.textContent = logEl.textContent.slice(-180000);
+};
+window.BOOT_LOG = "";
+const vm = new V86({
+  wasm_path: "/v86/v86.wasm",
+  bios: { url: "/v86/seabios.bin" },
+  vga_bios: { url: "/v86/vgabios.bin" },
+  memory_size: 512 * 1024 * 1024,
+  vga_memory_size: 16 * 1024 * 1024,
+  screen_container: screen,
+  bzimage: { url: "/boot/vmlinuz" },
+  initrd: { url: "/boot/initrd" },
+  cmdline: "console=tty0 console=ttyS0,115200 root=/dev/sda rw rootfstype=ext4 rootwait vga=0x318 net.ifnames=0 biosdevname=0 mitigations=off tsc=reliable random.trust_cpu=on nowatchdog",
+  hda: {
+    url: "/disks/webbian.img.zst",
+    size: 1024 * 1024 * 1024,
+    async: true,
+    use_parts: true,
+    fixed_chunk_size: 4 * 1024 * 1024,
+  },
+  net_device: { type: "virtio", relay_url: "fetch", cors_proxy: "/api/net?url=" },
+  autostart: true,
+  disable_speaker: true,
+});
+window.vm = vm;
+window.send = (data) => vm.serial0_send(data);
+vm.add_listener("serial0-output-byte", (byte) => {
+  const char = String.fromCharCode(byte);
+  window.BOOT_LOG += char;
+  append(char);
+});
+vm.add_listener("emulator-ready", () => append("\n[emulator-ready]\n"));
+vm.add_listener("emulator-stopped", () => append("\n[emulator-stopped]\n"));
+screen.addEventListener("mousedown", () => screen.focus());
+</script>
+</body>
+</html>

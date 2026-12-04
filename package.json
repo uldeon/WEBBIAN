@@ -1,0 +1,35 @@
+{
+  "name": "197aa51104b947efab3e0a22",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "build": "tsc --noEmit && vite build",
+    "build:sites": "npm run build && node scripts/build-sites.mjs",
+    "preview": "vite preview --host 0.0.0.0 --port 3000",
+    "image:pack": "node scripts/image.mjs pack",
+    "image:restore": "node scripts/image.mjs restore",
+    "image:unpack": "node scripts/image.mjs unpack",
+    "image:clean": "node scripts/image.mjs clean",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "playwright": "^1.49.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.1.0"
+  }
+}
