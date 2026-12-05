@@ -11,12 +11,16 @@
  * dev server, the Worker and the page always agree on one image.
  */
 
+import { CHUNK_BYTES } from "./generated/diskIndex.mjs";
 import { DISK_BYTES, ZERO_CHUNK_BASE64 } from "./generated/diskInfo.mjs";
 
-export const CHUNK_BYTES = 4 * 1024 * 1024;
-export { DISK_BYTES };
+// Both come from generated code so the page, the Worker and the scripts can
+// never disagree about the chunk layout of one image.
+export { CHUNK_BYTES, DISK_BYTES };
 
-const CHUNK_PATTERN = /^\/disks\/webbian-(\d+)-(\d+)\.img\.zst$/;
+// Chunk URLs may carry the image revision (12 hex characters) so a rebuilt disk
+// invalidates the browser cache instead of reusing the previous image's blocks.
+const CHUNK_PATTERN = /^\/disks\/(?:[0-9a-f]{12}\/)?webbian-(\d+)-(\d+)\.img\.zst$/;
 
 /** Parses a disk part URL, or returns null when the path is something else. */
 export function matchDiskChunk(pathname) {

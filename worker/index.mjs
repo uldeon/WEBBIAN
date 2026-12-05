@@ -1,9 +1,10 @@
 /**
- * Deployed entrypoint: the built app, the apt proxy and the disk tail.
+ * Deployed entrypoint: the built app, the apt proxy, the disk chunks and the tail.
  *
- * The dev server runs the same two routes as Vite middleware; without them a
- * deployment could not install packages or enlarge the disk, so the Worker owns
- * both in preview and production. Everything else is the static build.
+ * The dev server runs the same routes as Vite middleware; the Worker owns them in
+ * preview and production so a deployment can install packages, stream the boot
+ * image from the release asset and enlarge the disk. Everything else is the
+ * static build.
  */
 
 import { fetchDebian, proxyHeaders } from "../server/netProxy.mjs";
@@ -13,6 +14,7 @@ import {
     decodeZeroChunk,
     matchDiskChunk,
 } from "../server/diskTail.mjs";
+import { RELEASE_URL, CHUNKS } from "../server/generated/diskIndex.mjs";
 
 const zeroChunk = decodeZeroChunk();
 
@@ -28,6 +30,51 @@ const text = (status, message) =>
         status,
         headers: { "content-type": "text/plain; charset=utf-8" },
     });
+
+/**
+ * One disk chunk, fetched as a byte range of the release asset.
+ *
+ * The ~493 MiB image lives in the GitHub release, not in the deploy, so the
+ * site stays small and the browser still gets its 4 MiB chunks on demand.
+ */
+async function serveReleaseChunk(request, chunk) {
+    const index = chunk.start / CHUNK_BYTES;
+    const entry = CHUNKS[index];
+    if (!entry) return null;
+    const [offset, length] = entry;
+
+    const upstream = await fetch(RELEASE_URL, {
+        headers: { range: `bytes=${offset}-${offset + length - 1}` },
+    });
+    if (!upstream.ok) {
+        return text(502, `release asset error: ${upstream.status}\n`);
+    }
+
+    // A short range response would otherwise reach v86 as zstd garbage behind a
+    // content-length that promises more than the body carries.
+    let body = null;
+    if (request.method !== "HEAD") {
+        const buffer = await upstream.arrayBuffer();
+        if (buffer.byteLength !== length) {
+            return text(
+                502,
+                `release asset returned ${buffer.byteLength} of ${length} bytes\n`,
+            );
+        }
+        body = buffer;
+    }
+
+    return new Response(body, {
+        status: 200,
+        headers: {
+            "content-type": "application/octet-stream",
+            "content-length": String(length),
+            "cache-control": "public, max-age=31536000, immutable",
+            "access-control-allow-origin": "*",
+            "accept-ranges": "bytes",
+        },
+    });
+}
 
 async function serveAptProxy(request, url) {
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -62,11 +109,18 @@ export default {
         // otherwise answer a chunk past the shipped image with index.html.
         const chunk = matchDiskChunk(url.pathname);
         if (chunk) {
-            if (chunk.start >= DISK_BYTES && chunk.end - chunk.start === CHUNK_BYTES) {
+            // A disk path that is not exactly one chunk must not fall through to
+            // the SPA fallback: index.html would reach v86 as if it were zstd data.
+            if (chunk.end - chunk.start !== CHUNK_BYTES) {
+                return text(404, "Unknown disk chunk.\n");
+            }
+            if (chunk.start >= DISK_BYTES) {
                 return new Response(request.method === "HEAD" ? null : zeroChunk, {
                     headers: ZERO_CHUNK_HEADERS,
                 });
             }
+            const disk = await serveReleaseChunk(request, chunk);
+            return disk ?? text(404, "Unknown disk chunk.\n");
         }
 
         return env.ASSETS.fetch(request);

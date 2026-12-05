@@ -19,8 +19,8 @@ const STEPS = [
     { at: 10, label: "v86 WASM core" },
     { at: 28, label: "Linux 6.1 kernel" },
     { at: 48, label: "ext4 root disk" },
-    { at: 76, label: "sysvinit + serial" },
-    { at: 100, label: "Xorg + JWM" },
+    { at: 76, label: "init + serial" },
+    { at: 100, label: "Xorg + LXDE" },
 ];
 
 function cleanLog(serial: string) {
@@ -133,7 +133,7 @@ export function BootScreen({
                             <Cpu size={12} />
                             {restoring
                                 ? "Installed packages and files from your last session are being restored. They are stored in this browser's IndexedDB."
-                                : "First boot streams the disk in 4 MB chunks. The image stays cached in your browser, and everything you install is saved locally."}
+                                : "First boot streams the disk in 4 MB chunks, in parallel. The image stays cached in your browser, and everything you install is saved locally."}
                         </p>
                     )}
                 </section>

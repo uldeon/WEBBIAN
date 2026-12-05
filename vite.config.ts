@@ -12,13 +12,23 @@ const allowedHosts = (
     .map((s) => s.trim())
     .filter(Boolean);
 
+// Chunk URLs carry the image revision so a rebuilt disk never comes from a stale
+// browser cache; the dev server serves the parts under their plain file names.
+const stripDiskRevision = (req, res, next) => {
+    if (req.url) {
+        const match = /^\/disks\/[0-9a-f]{12}\/(.*)$/.exec(req.url);
+        if (match) req.url = `/disks/${match[1]}`;
+    }
+    next();
+};
+
 const cacheHeaders = (req, res, next) => {
     // Disk chunks and machine assets never change under their names; the disk
     // manifest does (it carries the image hash the session store validates
     // against), so it is deliberately left out of the immutable set.
     if (req.url && /^\/(boot|v86)\//.test(req.url)) {
         res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-    } else if (req.url && /^\/disks\/webbian-\d+-\d+\.img\.zst$/.test(req.url)) {
+    } else if (req.url && /^\/disks\/(?:[0-9a-f]{12}\/)?webbian-\d+-\d+\.img\.zst$/.test(req.url)) {
         res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     } else if (req.url && req.url.startsWith("/disks/")) {
         res.setHeader("Cache-Control", "no-store");
@@ -31,11 +41,13 @@ const netPlugin = {
     configureServer(server) {
         // Before the static middleware: a chunk past the end of the image is
         // served as zeros, which is what makes an enlarged disk possible.
+        server.middlewares.use(stripDiskRevision);
         server.middlewares.use(diskExtend());
         server.middlewares.use(cacheHeaders);
         server.middlewares.use(netProxy);
     },
     configurePreviewServer(server) {
+        server.middlewares.use(stripDiskRevision);
         server.middlewares.use(diskExtend());
         server.middlewares.use(cacheHeaders);
         server.middlewares.use(netProxy);

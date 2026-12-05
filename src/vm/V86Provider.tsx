@@ -8,6 +8,7 @@ import {
     type ReactNode,
 } from "react";
 import { installPointerInput } from "./pointerInput";
+import { prefetchDiskChunks, type DiskPrefetch } from "./diskPrefetch";
 import {
     applyDiskState,
     clearSession,
@@ -23,6 +24,7 @@ import {
     type DiskBuffer,
     type DiskSnapshot,
 } from "./persistence";
+import { DISK_CHUNK_BYTES, DISK_URL } from "../generated/diskRevision";
 import { installCommands, parseHostCommands } from "./commands";
 import { clearMachineSettings, readMachineSettings, saveDisk, saveRam } from "./settings";
 import type { V86Instance } from "./v86";
@@ -63,12 +65,12 @@ const AUTOSAVE_LARGE_BYTES = 32 * 1024 * 1024;
 const VMContext = createContext<VMContextValue | null>(null);
 
 const SERIAL_LIMIT = 260_000;
-const BOOT_TIMEOUT_MS = 100_000;
+const BOOT_TIMEOUT_MS = 300_000;
 /** Fires if the shell prompt never shows up after the root filesystem mounts. */
 const SHELL_FALLBACK_MS = 26_000;
 const SHELL_SETTLE_MS = 2_500;
 /** Reveal the X window even if our pixel probe never sees a painted frame. */
-const SCREEN_FALLBACK_MS = 70_000;
+const SCREEN_FALLBACK_MS = 120_000;
 const SCREEN_SETTLE_MS = 900;
 
 /** Strips the ANSI escapes bash emits around its prompt. */
@@ -77,7 +79,8 @@ const ANSI_PATTERN = /\u001b\[[0-9;?]*[a-zA-Z]/g;
 /**
  * v86 keeps its canvas hidden while the guest is in VGA text mode and reveals it the
  * moment the guest switches to a graphical mode, which is when Xorg takes over the
- * framebuffer. A lit pixel on top of that means X has actually drawn its root window.
+ * framebuffer. Colour, not brightness, is the signal that the *desktop* painted: the
+ * text console and Xorg's startup log are white on black and would otherwise count.
  */
 function canvasHasGraphics(canvas: HTMLCanvasElement): boolean {
     if (canvas.style.display !== "block") return false;
@@ -91,11 +94,18 @@ function canvasHasGraphics(canvas: HTMLCanvasElement): boolean {
     if (!context) return false;
     try {
         const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-        let lit = 0;
+        // The VGA text console and Xorg's startup messages are white on black, so
+        // "any lit pixel" would call the machine ready minutes before the desktop
+        // exists. Colour is the honest signal: the LXDE wallpaper is the first
+        // thing that paints it.
+        let coloured = 0;
         for (let i = 0; i < data.length; i += 4 * 37) {
-            if (data[i] + data[i + 1] + data[i + 2] > 24) {
-                lit += 1;
-                if (lit > 20) return true;
+            const red = data[i];
+            const green = data[i + 1];
+            const blue = data[i + 2];
+            if (Math.max(red, green, blue) - Math.min(red, green, blue) > 40) {
+                coloured += 1;
+                if (coloured > 20) return true;
             }
         }
     } catch {
@@ -129,6 +139,8 @@ export function V86Provider({ children }: { children: ReactNode }) {
     const screenWatchRef = useRef<number | null>(null);
     const screenSettleRef = useRef<number | null>(null);
     const pointerCleanupRef = useRef<(() => void) | null>(null);
+    /** The disk prefetch running alongside the boot, if any. */
+    const prefetchRef = useRef<DiskPrefetch | null>(null);
     const disposedRef = useRef(false);
     /** Resolves with the snapshot to restore, or null to boot from the image. */
     const sessionPromiseRef = useRef<Promise<DiskSnapshot | null>>(Promise.resolve(null));
@@ -161,6 +173,12 @@ export function V86Provider({ children }: { children: ReactNode }) {
         canvas.style.width = `${Math.max(1, Math.floor(width * scale))}px`;
         canvas.style.height = `${Math.max(1, Math.floor(height * scale))}px`;
     }, []);
+
+    // Once the desktop is up the machine only reads what the user touches; the
+    // rest of the image is fetched on demand instead of being pulled up front.
+    useEffect(() => {
+        if (screenLive) prefetchRef.current?.cancel();
+    }, [screenLive]);
 
     const markGuiReady = useCallback(() => {
         setError(null);
@@ -372,6 +390,11 @@ export function V86Provider({ children }: { children: ReactNode }) {
             screenTargetRef.current.appendChild(screen);
         }
 
+        // Pull the image ahead of the guest: v86 reads one 4 MiB chunk at a time,
+        // and each is a round trip to the release asset (see diskPrefetch.ts).
+        const prefetch = prefetchDiskChunks();
+        prefetchRef.current = prefetch;
+
         try {
             decoderRef.current = new TextDecoder("utf-8");
             const vm = new V86({
@@ -389,13 +412,15 @@ export function V86Provider({ children }: { children: ReactNode }) {
                 cmdline:
                     "console=tty0 console=ttyS0,115200 root=/dev/sda rw rootfstype=ext4 rootwait net.ifnames=0 mitigations=off tsc=reliable random.trust_cpu=on nowatchdog psmouse.proto=imps",
                 hda: {
-                    url: "/disks/webbian.img.zst",
+                    // The revision in the path is what keeps a rebuilt image from
+                    // being stitched together out of stale browser-cached chunks.
+                    url: DISK_URL,
                     // Anything past the shipped image is zero-filled by the server
                     // and grown into the filesystem at boot (see rcS).
                     size: settings.diskMib * 1024 * 1024,
                     async: true,
                     use_parts: true,
-                    fixed_chunk_size: 4 * 1024 * 1024,
+                    fixed_chunk_size: DISK_CHUNK_BYTES,
                 },
                 net_device: {
                     type: "virtio",
@@ -516,6 +541,8 @@ export function V86Provider({ children }: { children: ReactNode }) {
         return () => {
             console.info("[webbian] provider cleanup, destroying vm");
             disposedRef.current = true;
+            prefetch.cancel();
+            prefetchRef.current = null;
             if (flushTimerRef.current !== null) window.clearTimeout(flushTimerRef.current);
             if (readyTimeoutRef.current !== null) window.clearTimeout(readyTimeoutRef.current);
             if (guiFallbackRef.current !== null) window.clearTimeout(guiFallbackRef.current);

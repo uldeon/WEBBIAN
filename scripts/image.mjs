@@ -1,18 +1,20 @@
 /**
  * The 3 GiB boot disk lives outside this project.
  *
- * It ships zstd-compressed in 4 MiB parts (`public/disks/webbian-<start>-<end>.img.zst`,
- * ~512 MB total) and those parts are what the page downloads. Freebuff Cloud saves
- * a copy of the whole project, so the parts are put back only when a deploy or a
- * local boot needs them and removed again afterwards:
+ * `scripts/make-disk-chunks.mjs` cuts the raw image into zstd-compressed 4 MiB
+ * parts (~493 MB in total) and `npm run image:pack` concatenates them into the
+ * single `webbian.img.zst` stream published as a GitHub release asset. The
+ * deployed site does not ship the parts: the Worker streams each one as a byte
+ * range of that asset, so a deploy stays around 16 MB.
  *
+ *     npm run image:chunks    # raw image -> public/disks (+ revision and index)
+ *     npm run image:pack      # parts -> ~/webbian-image/webbian.img.zst
  *     npm run image:restore   # copy the local parts back into public/disks
  *     npm run image:unpack -- <release asset or URL>   # download them instead
  *     npm run image:clean     # remove public/disks and dist again
  *
- * `npm run image:pack` turns the parts into one `webbian.img.zst` stream. Upload
- * that (~512 MB, under GitHub's 2 GiB release-asset limit) as a Release asset so
- * the image can be fetched on any machine without keeping it in git.
+ * A local dev server needs `public/disks` (`image:ensure` restores it from the
+ * local copy or the release asset); a deploy does not.
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -30,6 +32,8 @@ const packedImage = path.join(imageDir, "webbian.img.zst");
 const rawImage = path.join(imageDir, "webbian.img");
 const localDisks = path.join(imageDir, "disks");
 const chunkName = /^webbian-(\d+)-(\d+)\.img\.zst$/;
+const releaseUrl =
+    "https://github.com/uldeon/WEBBIAN/releases/download/image/webbian.img.zst";
 
 /** The part files, in disk order. */
 function chunkNames(dir) {
@@ -116,7 +120,66 @@ async function unpack(source) {
     fs.rmSync(rawImage);
 }
 
+/** The number of `webbian-<start>-<end>.img.zst` parts in a directory. */
+function partCount(dir) {
+    return chunkNames(dir).length;
+}
+
+/**
+ * Make sure `public/disks` exists before a build: the deployed page downloads
+ * those parts, so a site built without them can never start the machine. The
+ * parts come from the local copy next to the image, or from the release asset;
+ * if neither works this throws instead of packaging an image-less site.
+ */
+async function ensure() {
+    const revisionPath = path.join(disksDir, "disk-revision.json");
+    if (fs.existsSync(revisionPath)) {
+        const expected = JSON.parse(fs.readFileSync(revisionPath, "utf8")).chunks;
+        if (partCount(disksDir) === expected) {
+            console.log(`public/disks is in place (${expected} parts)`);
+            return;
+        }
+        console.log("public/disks is incomplete, discarding it");
+        fs.rmSync(disksDir, { recursive: true, force: true });
+    }
+    try {
+        if (fs.existsSync(path.join(localDisks, "disk-revision.json"))) {
+            restore();
+        } else {
+            console.log(`no local parts, downloading ${releaseUrl}`);
+            await unpack(releaseUrl);
+        }
+        const expected = JSON.parse(
+            fs.readFileSync(revisionPath, "utf8"),
+        ).chunks;
+        const parts = partCount(disksDir);
+        if (parts !== expected) {
+            throw new Error(`public/disks has ${parts} of ${expected} parts`);
+        }
+    } catch (error) {
+        throw new Error(
+            `the boot disk is missing and could not be restored (${
+                error instanceof Error ? error.message : error
+            }). Run \`npm run image:restore\`, or download it with ` +
+                `\`npm run image:unpack -- ${releaseUrl}\`.`,
+        );
+    }
+}
+
 /** Remove the parts and the production build again so Cloud can save the project. */
+async function chunks() {
+    const image = path.join(os.homedir(), "webbian-image", "webbian.img");
+    if (!fs.existsSync(image)) {
+        throw new Error(`${image} is missing — unpack or rebuild the image first`);
+    }
+    const result = spawnSync(
+        process.execPath,
+        ["scripts/make-disk-chunks.mjs", image, "public/disks"],
+        { stdio: "inherit" },
+    );
+    if (result.status !== 0) throw new Error("make-disk-chunks failed");
+}
+
 function clean() {
     fs.rmSync(disksDir, { recursive: true, force: true });
     fs.rmSync(distDir, { recursive: true, force: true });
@@ -126,11 +189,15 @@ function clean() {
 const [command, argument] = process.argv.slice(2);
 try {
     if (command === "pack") await pack();
+    else if (command === "chunks") await chunks();
     else if (command === "restore") restore();
     else if (command === "unpack") await unpack(argument);
+    else if (command === "ensure") await ensure();
     else if (command === "clean") clean();
     else {
-        console.error("usage: node scripts/image.mjs pack|restore|unpack|clean");
+        console.error(
+            "usage: node scripts/image.mjs chunks|pack|restore|unpack|ensure|clean",
+        );
         process.exit(1);
     }
 } catch (error) {
