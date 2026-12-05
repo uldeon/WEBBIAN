@@ -14,42 +14,44 @@ npm install
 npm run dev        # http://localhost:3000
 ```
 
-## The disk image lives outside this project
+## The disk image lives in the GitHub release
 
-Freebuff Cloud archives the whole project and refuses a saved copy over 4 GiB. The
-image tree (raw disk, rootfs, emulator test profiles) used to be ~8 GB, so it is
-kept outside the project and only the compressed disk parts are put back for a
-local dev boot — a deploy never ships them.
+Freebuff Cloud archives the whole project (including this home directory) and
+refuses a saved copy over 4 GiB, so the heavy data is kept in the repository's
+**Releases**, not in the project or the saved copy:
 
-- The boot disk is a 3 GiB ext4 image, **zstd-compressed in 4 MiB parts**
-  (~493 MB in total) and published as **one GitHub release asset**. The deployed
-  Worker streams each part to the page as a byte range of that asset, so the
-  site itself ships no disk data and a deploy stays around 16 MB.
-  The page fingerprints a saved session with the revision baked into
-  `src/generated/diskRevision.ts`, and the chunk offsets live in the committed
-  `server/generated/diskIndex.mjs`.
-- `public/disks` is not in git (see `.gitignore`). `scripts/make-disk-chunks.mjs`
-  generates it from the raw image (and the index), and `scripts/image.mjs` moves
-  it in and out for local boots:
+- `webbian.img.zst` — the boot disk, a 3 GiB ext4 image **zstd-compressed in
+  4 MiB parts** (~493 MB in total, ~517 MB as the asset). The deployed Worker
+  streams each part to the page as a byte range of that asset, so the site ships
+  no disk data and a deploy stays around 16 MB. The page fingerprints a saved
+  session with the revision baked into `src/generated/diskRevision.ts`, and the
+  chunk offsets live in the committed `server/generated/diskIndex.mjs`.
+- `webbian-rootfs.tar.zst` — the image source tree (`rootfs`, ~1.6 GB
+  compressed to ~553 MB), the only way to rebuild or edit the image.
+
+Nothing heavy is kept locally; both are restored on demand:
 
 ```sh
-npm run image:pack      # parts -> ~/webbian-image/webbian.img.zst for a release
+npm run rootfs:pull     # download + unpack ~/webbian-image/rootfs
+npm run image:ensure    # download the disk and regenerate public/disks
+npm run image:chunks    # raw image -> public/disks (+ revision and index)
+npm run image:pack      # parts -> ~/webbian-image/webbian.img.zst
+npm run rootfs:pack     # rootfs -> ~/webbian-image/webbian-rootfs.tar.zst
 npm run image:restore   # copy the local parts back into public/disks
 npm run image:unpack -- <webbian.img.zst or URL>   # download + regenerate parts
 npm run image:clean     # remove public/disks and dist again
 ```
 
-`npm run build:sites` needs no parts at all: it checks the committed chunk
-index and packages the app plus the Worker, which resolves every chunk against
-the release asset. Only a **local** dev server needs `public/disks`
-(`npm run image:ensure`).
+`npm run build:sites` needs none of it: it checks the committed chunk index and
+packages the app plus the Worker, which resolves every chunk against the release
+asset. Only a **local** dev server needs `public/disks` (`npm run image:ensure`).
 
 The compressed image is ~493 MB (~517 MB as the release asset), under GitHub's
-2 GiB release-asset limit, so it
-belongs in the repository's Releases, not in its history. Uploading a new image
-means replacing that one asset (`npm run image:pack`) — the site picks it up on
-the next page load, and the page's chunk URLs carry the revision, so a rebuilt
-disk is never stitched together from stale browser-cached blocks.
+2 GiB release-asset limit, so it belongs in the repository's Releases, not in its
+history. Uploading a new image means replacing that one asset (`npm run
+image:pack`) — the site picks it up on the next page load, and the page's chunk
+URLs carry the revision, so a rebuilt disk is never stitched together from stale
+browser-cached blocks.
 
 ## Connecting the GitHub repository
 

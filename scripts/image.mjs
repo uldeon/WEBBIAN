@@ -1,22 +1,26 @@
 /**
- * The 3 GiB boot disk lives outside this project.
+ * The 3 GiB boot disk lives in the GitHub release, not in this project.
  *
  * `scripts/make-disk-chunks.mjs` cuts the raw image into zstd-compressed 4 MiB
  * parts (~493 MB in total) and `npm run image:pack` concatenates them into the
  * single `webbian.img.zst` stream published as a GitHub release asset. The
  * deployed site does not ship the parts: the Worker streams each one as a byte
- * range of that asset, so a deploy stays around 16 MB.
+ * range of that asset, so a deploy stays around 16 MB. The image source tree
+ * (`rootfs`, ~1.6 GB) is a second release asset, `webbian-rootfs.tar.zst`, so
+ * the saved Cloud copy of this home directory stays under the 4 GiB limit.
  *
+ *     npm run rootfs:pull     # download + unpack the image source tree
  *     npm run image:chunks    # raw image -> public/disks (+ revision and index)
  *     npm run image:pack      # parts -> ~/webbian-image/webbian.img.zst
+ *     npm run rootfs:pack     # rootfs -> ~/webbian-image/webbian-rootfs.tar.zst
  *     npm run image:restore   # copy the local parts back into public/disks
  *     npm run image:unpack -- <release asset or URL>   # download them instead
  *     npm run image:clean     # remove public/disks and dist again
  *
  * A local dev server needs `public/disks` (`image:ensure` restores it from the
- * local copy or the release asset); a deploy does not.
+ * release asset); a deploy does not.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -34,6 +38,10 @@ const localDisks = path.join(imageDir, "disks");
 const chunkName = /^webbian-(\d+)-(\d+)\.img\.zst$/;
 const releaseUrl =
     "https://github.com/uldeon/WEBBIAN/releases/download/image/webbian.img.zst";
+const rootfsDir = path.join(imageDir, "rootfs");
+const rootfsPack = path.join(imageDir, "webbian-rootfs.tar.zst");
+const rootfsUrl =
+    "https://github.com/uldeon/WEBBIAN/releases/download/image/webbian-rootfs.tar.zst";
 
 /** The part files, in disk order. */
 function chunkNames(dir) {
@@ -180,6 +188,49 @@ async function chunks() {
     if (result.status !== 0) throw new Error("make-disk-chunks failed");
 }
 
+/** Pack the image source tree for its release asset. */
+async function packRootfs() {
+    if (!fs.existsSync(rootfsDir)) {
+        throw new Error(`no image source at ${rootfsDir} — run \`rootfs:pull\``);
+    }
+    const result = spawnSync(
+        "tar",
+        ["--zstd", "-cf", rootfsPack, "-C", rootfsDir, "."],
+        { stdio: "inherit" },
+    );
+    if (result.status !== 0) throw new Error("tar failed");
+    console.log(
+        `packed ${rootfsDir} -> ${rootfsPack} (${mib(
+            fs.statSync(rootfsPack).size,
+        )})`,
+    );
+    console.log("replace the `webbian-rootfs.tar.zst` release asset with it");
+}
+
+/** Download and unpack the image source tree, outside the project. */
+async function pullRootfs() {
+    if (fs.existsSync(rootfsDir) && fs.readdirSync(rootfsDir).length > 0) {
+        console.log(`${rootfsDir} is already restored`);
+        return;
+    }
+    fs.mkdirSync(rootfsDir, { recursive: true });
+    const response = await fetch(rootfsUrl, { redirect: "follow" });
+    if (!response.ok) {
+        throw new Error(`download failed: ${response.status} ${rootfsUrl}`);
+    }
+    await new Promise((resolve, reject) => {
+        const child = spawn("tar", ["--zstd", "-x", "-C", rootfsDir], {
+            stdio: ["pipe", "inherit", "inherit"],
+        });
+        child.on("error", reject);
+        child.on("close", (code) =>
+            code === 0 ? resolve() : reject(new Error(`tar exited ${code}`)),
+        );
+        Readable.fromWeb(response.body).pipe(child.stdin);
+    });
+    console.log(`restored ${rootfsDir} from ${rootfsUrl}`);
+}
+
 function clean() {
     fs.rmSync(disksDir, { recursive: true, force: true });
     fs.rmSync(distDir, { recursive: true, force: true });
@@ -194,9 +245,12 @@ try {
     else if (command === "unpack") await unpack(argument);
     else if (command === "ensure") await ensure();
     else if (command === "clean") clean();
+    else if (command === "rootfs") await packRootfs();
+    else if (command === "rootfs:pull") await pullRootfs();
     else {
         console.error(
-            "usage: node scripts/image.mjs chunks|pack|restore|unpack|ensure|clean",
+            "usage: node scripts/image.mjs " +
+                "chunks|pack|rootfs|rootfs:pull|restore|unpack|ensure|clean",
         );
         process.exit(1);
     }
